@@ -490,15 +490,23 @@ func (c *Client) writePump() {
 				}
 
 				// Requeue the message to be processed when writePump restarts
-				select {
-				case c.send <- outMsg:
-					c.cfg.Log.WithFields(log.Fields{
-						"prefix": "websocket.Client.writePump",
-					}).Debug("Message requeued for retry")
-				default:
-					c.cfg.Log.WithFields(log.Fields{
-						"prefix": "websocket.Client.writePump",
-					}).Warn("Failed to requeue message: send channel is full")
+				if os.Getenv("STRIPE_CLI_FIX") == "true" {
+					select {
+					case c.send <- outMsg:
+						c.cfg.Log.WithFields(log.Fields{
+							"prefix":      "websocket.Client.writePump",
+							"channelSize": len(c.send),
+							"channelCap":  cap(c.send),
+						}).Debug("Message requeued for retry")
+					default:
+						c.cfg.Log.WithFields(log.Fields{
+							"prefix":      "websocket.Client.writePump",
+							"channelSize": len(c.send),
+							"channelCap":  cap(c.send),
+						}).Warn("Failed to requeue message: send channel is full")
+					}
+				} else {
+					c.send <- outMsg
 				}
 
 				select {
@@ -602,8 +610,22 @@ func NewClient(url string, webSocketID string, websocketAuthorizedFeature string
 		cfg.WriteWait = defaultWriteWait
 	}
 
+	if os.Getenv("STRIPE_CLI_FIX") == "true" {
+		cfg.WriteWait = fixWriteWait
+		cfg.Log.WithFields(log.Fields{
+			"prefix":     "websocket.NewClient",
+			"WriteWait":  cfg.WriteWait,
+			"bufferSize": 100,
+		}).Debug("Fix enabled via STRIPE_CLI_FIX")
+	}
+
 	if cfg.EventHandler == nil {
 		cfg.EventHandler = nullEventHandler
+	}
+
+	bufferSize := 10
+	if os.Getenv("STRIPE_CLI_FIX") == "true" {
+		bufferSize = 100
 	}
 
 	return &Client{
@@ -612,7 +634,7 @@ func NewClient(url string, webSocketID string, websocketAuthorizedFeature string
 		WebSocketAuthorizedFeature: websocketAuthorizedFeature,
 		cfg:                        cfg,
 		done:                       make(chan struct{}),
-		send:                       make(chan *OutgoingMessage, 100),
+		send:                       make(chan *OutgoingMessage, bufferSize),
 		NotifyExpired:              make(chan struct{}),
 	}
 }
@@ -630,7 +652,9 @@ const (
 
 	defaultCloseDelayPeriod = 1 * time.Second
 
-	defaultWriteWait = 10 * time.Second
+	defaultWriteWait = 1 * time.Second
+
+	fixWriteWait = 10 * time.Second
 )
 
 //
