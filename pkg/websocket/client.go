@@ -490,7 +490,16 @@ func (c *Client) writePump() {
 				}
 
 				// Requeue the message to be processed when writePump restarts
-				c.send <- outMsg
+				select {
+				case c.send <- outMsg:
+					c.cfg.Log.WithFields(log.Fields{
+						"prefix": "websocket.Client.writePump",
+					}).Debug("Message requeued for retry")
+				default:
+					c.cfg.Log.WithFields(log.Fields{
+						"prefix": "websocket.Client.writePump",
+					}).Warn("Failed to requeue message: send channel is full")
+				}
 
 				select {
 				case <-c.stopWritePump:
@@ -603,7 +612,7 @@ func NewClient(url string, webSocketID string, websocketAuthorizedFeature string
 		WebSocketAuthorizedFeature: websocketAuthorizedFeature,
 		cfg:                        cfg,
 		done:                       make(chan struct{}),
-		send:                       make(chan *OutgoingMessage, 10),
+		send:                       make(chan *OutgoingMessage, 100),
 		NotifyExpired:              make(chan struct{}),
 	}
 }
@@ -621,7 +630,7 @@ const (
 
 	defaultCloseDelayPeriod = 1 * time.Second
 
-	defaultWriteWait = 1 * time.Second
+	defaultWriteWait = 10 * time.Second
 )
 
 //
