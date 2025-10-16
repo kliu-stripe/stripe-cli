@@ -242,7 +242,17 @@ func (c *Client) Stop() {
 
 // SendMessage sends a message to Stripe through the websocket.
 func (c *Client) SendMessage(msg *OutgoingMessage) {
-	c.send <- msg
+	if os.Getenv("STRIPE_CLI_FIX") == "true" {
+		select {
+		case c.send <- msg:
+		default:
+			c.cfg.Log.WithFields(log.Fields{
+				"prefix": "websocket.Client.SendMessage",
+			}).Warn("Failed to send message: send channel is full")
+		}
+	} else {
+		c.send <- msg
+	}
 }
 
 func readWSConnectErrorMessage(resp *http.Response) string {
@@ -489,16 +499,16 @@ func (c *Client) writePump() {
 					}).Error("Error on WriteJSON: ", err)
 				}
 
-				// Requeue the message to be processed when writePump restarts
-				if os.Getenv("STRIPE_CLI_FIX") == "true" {
-					select {
-					case c.send <- outMsg:
-						c.cfg.Log.WithFields(log.Fields{
-							"prefix":      "websocket.Client.writePump",
-							"channelSize": len(c.send),
-							"channelCap":  cap(c.send),
-						}).Debug("Message requeued for retry")
-					default:
+			// Requeue the message to be processed when writePump restarts
+			if os.Getenv("STRIPE_CLI_FIX") == "true" {
+				select {
+				case c.send <- outMsg:
+					c.cfg.Log.WithFields(log.Fields{
+						"prefix":      "websocket.Client.writePump",
+						"channelSize": len(c.send),
+						"channelCap":  cap(c.send),
+					}).Debug("Message requeued for retry")
+				default:
 						c.cfg.Log.WithFields(log.Fields{
 							"prefix":      "websocket.Client.writePump",
 							"channelSize": len(c.send),
@@ -610,22 +620,19 @@ func NewClient(url string, webSocketID string, websocketAuthorizedFeature string
 		cfg.WriteWait = defaultWriteWait
 	}
 
+	bufferSize := 10
 	if os.Getenv("STRIPE_CLI_FIX") == "true" {
 		cfg.WriteWait = fixWriteWait
+		bufferSize = 100
 		cfg.Log.WithFields(log.Fields{
 			"prefix":     "websocket.NewClient",
 			"WriteWait":  cfg.WriteWait,
-			"bufferSize": 100,
+			"bufferSize": bufferSize,
 		}).Debug("Fix enabled via STRIPE_CLI_FIX")
 	}
 
 	if cfg.EventHandler == nil {
 		cfg.EventHandler = nullEventHandler
-	}
-
-	bufferSize := 10
-	if os.Getenv("STRIPE_CLI_FIX") == "true" {
-		bufferSize = 100
 	}
 
 	return &Client{
@@ -654,7 +661,7 @@ const (
 
 	defaultWriteWait = 1 * time.Second
 
-	fixWriteWait = 10 * time.Second
+	fixWriteWait = 3 * time.Second
 )
 
 //
